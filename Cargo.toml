@@ -2,6 +2,11 @@
 members = ["crates/*"]
 resolver = "2"
 
+[profile.release]
+lto = true
+opt-level = "z"
+codegen-units = 1
+
 [workspace.package]
 version = "0.4.0"
 edition = "2021"

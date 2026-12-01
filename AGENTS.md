@@ -8,7 +8,7 @@ CityJSON editor with a ratatui TUI and a WASM web app.
 ```sh
 cargo build
 cargo fmt
-cargo test                        # 6 tests: 4 in io.rs, 2 in ops.rs
+cargo test                        # 29 tests: 4 in io.rs, 6 in ops.rs, 14 in solar.rs, 5 in crs.rs
 cargo run -p mrio-cli -- data/3dbag_b2.city.json
 cargo run -p mrio-cli -- data/file.city.jsonl --output-format cityjson
 
@@ -23,7 +23,7 @@ python3 -m http.server 8080 --directory web
 
 | Path | Role |
 |------|------|
-| `crates/mrio-core/` | Shared library: model, io, ops, stats |
+| `crates/mrio-core/` | Shared library: model, io, ops, crs, solar, stats |
 | `crates/mrio-cli/` | Binary: clap CLI + ratatui TUI |
 | `crates/mrio-web/` | WASM: wasm-bindgen bindings for the web app |
 | `web/index.html` | Web frontend (oat.ink UI) |
@@ -31,6 +31,10 @@ python3 -m http.server 8080 --directory web
 | `web/app.js` | Web app logic (drag-drop, operations, download, validation) |
 | `web/pkg/` | Generated WASM output (gitignored) |
 | `data/` | Example CityJSON/Seq files |
+
+## Build requirements
+
+- No external/system dependencies: CRS conversion for the solar operations is built in (pure Rust, whitelist of European EPSG codes — see `crates/mrio-core/src/crs.rs`). The CLI binary is fully self-contained; the web app has no proj4js/epsg.io dependency either.
 
 ## References
 
@@ -49,6 +53,7 @@ python3 -m http.server 8080 --directory web
 - **Feature flags**: `mrio-core` has a `native` feature (enabled by default) that includes `ureq` for fetching extension schemas during validation. `cjval` is always available. The WASM crate disables this feature.
 - **Extension schema fetching**: In TUI/native mode, extension schemas are fetched via `ureq`. In web/WASM mode, extension schemas are fetched via the browser's `fetch()` API and passed to the validator as JSON.
 - **CSV import**: Core function takes CSV content as `&str` (not a file path). CLI reads the file, web app reads via JS FileReader.
+- **Roof solar operations** (`roof-sun-hours`, `roof-irradiance`, `roof-sun-hours-year`): attributes are written on each `RoofSurface` object in `semantics.surfaces`, not on CityObject `attributes`. Site lat/lon comes from an explicit parameter or is auto-detected via `metadata.referenceSystem` using the built-in CRS whitelist (`crs.rs`: geographic, NL RD, UTM 29–33N, UK, IE, LU, FR, BE). Clear-sky Ineichen DNI with a latitude-interpolated European Linke turbidity table; annual irradiance integrates 12 representative days (Klein dates) weighted by month length at hourly steps; sun-hours uses 20-min steps. Sampling: 1 point/surface ≤ 50 m², ~2 m grid above (max 200 points). See `crates/mrio-core/src/solar.rs`.
 
 ## TUI keybindings
 

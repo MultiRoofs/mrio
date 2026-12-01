@@ -778,6 +778,158 @@ mod tests {
     use crate::io;
 
     #[test]
+    fn test_parse_solar_date() {
+        assert_eq!(parse_solar_date("21-03").unwrap(), (2025, 3, 21));
+        assert_eq!(parse_solar_date("2025-03-21").unwrap(), (2025, 3, 21));
+        assert_eq!(parse_solar_date("01-12").unwrap(), (2025, 12, 1));
+        assert!(parse_solar_date("").is_err());
+        assert!(parse_solar_date("32-01").is_err());
+        assert!(parse_solar_date("29-02").is_err()); // 2025 is not a leap year
+        assert!(parse_solar_date("2024-02-29").is_ok()); // 2024 is
+        assert!(parse_solar_date("21-13").is_err());
+        assert!(parse_solar_date("garbage").is_err());
+    }
+
+    #[test]
+    fn test_add_roof_sun_hours() {
+        let mut doc = io::read_file("../../data/3dbag_b2.city.json").unwrap();
+        let report = add_roof_sun_hours(&mut doc, "21-03", Some((52.0, 4.37)));
+        assert!(
+            !report.is_error,
+            "add_roof_sun_hours failed: {}",
+            report.summary
+        );
+        assert!(report.affected > 0, "No roof surfaces processed");
+
+        for (_id, obj) in io::get_all_city_objects(&doc) {
+            let Some(geoms) = obj.get("geometry").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for geom in geoms {
+                let Some(semantics) = geom.get("semantics").and_then(|v| v.as_object()) else {
+                    continue;
+                };
+                let Some(surfaces) = semantics.get("surfaces").and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                let Some(values) = semantics.get("values").and_then(|v| v.as_array()) else {
+                    continue;
+                };
+                // Collect all roof-surface semantic indices used by this geometry.
+                let mut used_roof_indices = std::collections::HashSet::new();
+                let mut collect = |v: &Value| {
+                    if let Some(i) = v.as_i64() {
+                        if i >= 0 {
+                            let ty = surfaces
+                                .get(i as usize)
+                                .and_then(|s| s.get("type"))
+                                .and_then(|t| t.as_str());
+                            if ty == Some("RoofSurface") {
+                                used_roof_indices.insert(i as usize);
+                            }
+                        }
+                    }
+                };
+                for v in values {
+                    if let Some(arr) = v.as_array() {
+                        for inner in arr {
+                            collect(inner);
+                        }
+                    } else {
+                        collect(v);
+                    }
+                }
+                for (i, surface) in surfaces.iter().enumerate() {
+                    let ty = surface.get("type").and_then(|t| t.as_str());
+                    let has_attr = surface
+                        .as_object()
+                        .map(|s| s.contains_key("roof-sun-hours"))
+                        .unwrap_or(false);
+                    if ty == Some("RoofSurface") && used_roof_indices.contains(&i) {
+                        let hours = surface
+                            .get("roof-sun-hours")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or_else(|| panic!("RoofSurface {} missing roof-sun-hours", i));
+                        assert!(
+                            (0.0..=12.6).contains(&hours),
+                            "sun hours {} out of range",
+                            hours
+                        );
+                    } else {
+                        assert!(!has_attr, "non-roof surface got roof-sun-hours");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_add_roof_irradiance() {
+        let mut doc = io::read_file("../../data/3dbag_b2.city.json").unwrap();
+        let report = add_roof_irradiance(&mut doc, "monthly", Some((52.0, 4.37)));
+        assert!(
+            !report.is_error,
+            "add_roof_irradiance failed: {}",
+            report.summary
+        );
+        assert!(report.affected > 0, "No roof surfaces processed");
+
+        for (_id, obj) in io::get_all_city_objects(&doc) {
+            let Some(geoms) = obj.get("geometry").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for geom in geoms {
+                let Some(surfaces) = geom
+                    .get("semantics")
+                    .and_then(|s| s.get("surfaces"))
+                    .and_then(|v| v.as_array())
+                else {
+                    continue;
+                };
+                for surface in surfaces {
+                    if surface.get("type").and_then(|t| t.as_str()) != Some("RoofSurface") {
+                        continue;
+                    }
+                    let kwh = surface
+                        .get("roof-irradiance")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or_else(|| panic!("RoofSurface missing roof-irradiance"));
+                    assert!(
+                        (0.0..=1400.0).contains(&kwh),
+                        "irradiance {} kWh/m² out of plausible clear-sky range",
+                        kwh
+                    );
+                    let hours = surface
+                        .get("roof-sun-hours-year")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or_else(|| panic!("RoofSurface missing roof-sun-hours-year"));
+                    assert!(
+                        (0.0..=4400.0).contains(&hours),
+                        "annual sun hours {} out of range",
+                        hours
+                    );
+                    // Annual sun hours and irradiance must be consistent: a
+                    // surface with zero sun cannot receive direct irradiance.
+                    if hours <= 0.0 {
+                        assert!(kwh <= 0.001, "irradiance {} without sun hours", kwh);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_add_roof_solar_invalid_input() {
+        let mut doc = io::read_file("../../data/3dbag_b2.city.json").unwrap();
+        let report = add_roof_sun_hours(&mut doc, "not-a-date", Some((52.0, 4.37)));
+        assert!(report.is_error);
+        let report = add_roof_sun_hours(&mut doc, "21-03", Some((120.0, 4.37)));
+        assert!(report.is_error, "latitude out of range must fail");
+        let report = add_roof_irradiance(&mut doc, "weekly", Some((52.0, 4.37)));
+        assert!(report.is_error, "invalid mode must fail");
+    }
+
+    #[test]
     fn test_roofer2multiroofs() {
         let mut doc = io::read_file("../../data/roofer_output_b2.city.json").unwrap();
         let report = roofer2multiroofs(&mut doc);
@@ -953,6 +1105,684 @@ pub fn add_roof_area(doc: &mut CityJsonDocument) -> OpReport {
         affected: count,
         is_error: count == 0,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Roof solar operations (roof-sun-hours, roof-irradiance)
+// ---------------------------------------------------------------------------
+
+/// Parse a date string: "DD-MM" (e.g. "21-03", year defaults to 2025) or
+/// "YYYY-MM-DD".
+pub fn parse_solar_date(s: &str) -> Result<(i32, u32, u32), String> {
+    let s = s.trim();
+    let parts: Vec<&str> = s.split('-').collect();
+    let (year, month, day) = match parts.len() {
+        2 => (
+            2025i32,
+            parts[1]
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid month in date '{}'", s))?,
+            parts[0]
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid day in date '{}'", s))?,
+        ),
+        3 => {
+            let y = parts[0]
+                .trim()
+                .parse::<i32>()
+                .map_err(|_| format!("Invalid year in date '{}'", s))?;
+            let m = parts[1]
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid month in date '{}'", s))?;
+            let d = parts[2]
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid day in date '{}'", s))?;
+            (y, m, d)
+        }
+        _ => {
+            return Err(format!(
+                "Invalid date '{}': use DD-MM (e.g. 21-03) or YYYY-MM-DD",
+                s
+            ))
+        }
+    };
+    if !(1..=12).contains(&month) {
+        return Err(format!("Invalid month {} in date '{}'", month, s));
+    }
+    if day < 1 || day > crate::solar::days_in_month(year, month) {
+        return Err(format!("Invalid day {} in date '{}'", day, s));
+    }
+    Ok((year, month, day))
+}
+
+/// EPSG code from `metadata.referenceSystem` (e.g. ".../EPSG/0/7415" → "7415").
+#[cfg_attr(not(feature = "proj"), allow(dead_code))]
+fn crs_epsg_code(doc: &CityJsonDocument) -> Option<String> {
+    let crs = doc
+        .header
+        .get("metadata")?
+        .get("referenceSystem")?
+        .as_str()?;
+    let code = crs.rsplit('/').next()?.trim();
+    if code.chars().all(|c| c.is_ascii_digit()) && !code.is_empty() {
+        Some(code.to_string())
+    } else {
+        None
+    }
+}
+
+/// Mean of all vertices in world coordinates (transform applied). Works for
+/// both CityJSON (header vertices) and CityJSONSeq (per-feature vertices).
+pub fn geometry_center_world(doc: &CityJsonDocument) -> Option<[f64; 3]> {
+    let (scale, translate) = doc_transform(doc);
+    let mut sum = [0.0f64; 3];
+    let mut count = 0usize;
+    let mut add_vert = |v: &Value| {
+        if let Some(arr) = v.as_array() {
+            let x = arr.first().and_then(|n| n.as_f64()).unwrap_or(0.0) * scale[0] + translate[0];
+            let y = arr.get(1).and_then(|n| n.as_f64()).unwrap_or(0.0) * scale[1] + translate[1];
+            let z = arr.get(2).and_then(|n| n.as_f64()).unwrap_or(0.0) * scale[2] + translate[2];
+            sum[0] += x;
+            sum[1] += y;
+            sum[2] += z;
+            count += 1;
+        }
+    };
+    if let Some(verts) = doc.header.get("vertices").and_then(|v| v.as_array()) {
+        for v in verts {
+            add_vert(v);
+        }
+    }
+    for f in &doc.features {
+        if let Some(verts) = f.get("vertices").and_then(|v| v.as_array()) {
+            for v in verts {
+                add_vert(v);
+            }
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some([
+            sum[0] / count as f64,
+            sum[1] / count as f64,
+            sum[2] / count as f64,
+        ])
+    }
+}
+
+fn doc_transform(doc: &CityJsonDocument) -> ([f64; 3], [f64; 3]) {
+    let default = ([1.0f64; 3], [0.0f64; 3]);
+    let Some(t) = doc.header.get("transform") else {
+        return default;
+    };
+    let get3 = |key: &str, default_value: [f64; 3]| -> [f64; 3] {
+        t.get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                [
+                    a.first()
+                        .and_then(|n| n.as_f64())
+                        .unwrap_or(default_value[0]),
+                    a.get(1)
+                        .and_then(|n| n.as_f64())
+                        .unwrap_or(default_value[1]),
+                    a.get(2)
+                        .and_then(|n| n.as_f64())
+                        .unwrap_or(default_value[2]),
+                ]
+            })
+            .unwrap_or(default_value)
+    };
+    (
+        get3("scale", [1.0, 1.0, 1.0]),
+        get3("translate", [0.0, 0.0, 0.0]),
+    )
+}
+
+/// Resolve the site latitude/longitude from the file's CRS. Pure Rust (no
+/// PROJ): supports the project's whitelist of European EPSG codes — see
+/// `crs::epsg_to_wgs84`. Works natively and in WASM.
+pub fn resolve_lat_lon(doc: &CityJsonDocument) -> Result<(f64, f64), String> {
+    let code = crs_epsg_code(doc)
+        .ok_or_else(|| "No CRS set: use 'Set CRS' first or supply lat/lon".to_string())?;
+    let center =
+        geometry_center_world(doc).ok_or_else(|| "No vertices found in file".to_string())?;
+    let epsg: u32 = code
+        .parse()
+        .map_err(|_| format!("Unsupported CRS '{}': supply lat/lon", code))?;
+    crate::crs::epsg_to_wgs84(epsg, center[0], center[1]).ok_or_else(|| {
+        format!(
+            "Unsupported CRS EPSG:{} — supported: {}. Set a supported CRS or supply lat/lon.",
+            code,
+            crate::crs::SUPPORTED_LIST
+        )
+    })
+}
+
+fn world_vertex(
+    vertices: &[Value],
+    idx: usize,
+    scale: &[f64; 3],
+    translate: &[f64; 3],
+) -> Option<[f64; 3]> {
+    let v = vertices.get(idx)?.as_array()?;
+    Some([
+        v.first().and_then(|n| n.as_f64()).unwrap_or(0.0) * scale[0] + translate[0],
+        v.get(1).and_then(|n| n.as_f64()).unwrap_or(0.0) * scale[1] + translate[1],
+        v.get(2).and_then(|n| n.as_f64()).unwrap_or(0.0) * scale[2] + translate[2],
+    ])
+}
+
+/// Fan-triangulate one boundary face (outer ring; holes are not modelled —
+/// 3D BAG roof surfaces are triangles without holes).
+fn push_face_triangles(
+    face: &Value,
+    vertices: &[Value],
+    scale: &[f64; 3],
+    translate: &[f64; 3],
+    out: &mut Vec<crate::solar::Tri>,
+) {
+    let Some(rings) = face.as_array() else { return };
+    let Some(outer_ring) = rings.first().and_then(|r| r.as_array()) else {
+        return;
+    };
+    let outer: Vec<[f64; 3]> = outer_ring
+        .iter()
+        .filter_map(|i| i.as_u64().map(|n| n as usize))
+        .filter_map(|idx| world_vertex(vertices, idx, scale, translate))
+        .collect();
+    if outer.len() < 3 {
+        return;
+    }
+    for i in 1..outer.len() - 1 {
+        out.push(crate::solar::Tri::new(outer[0], outer[i], outer[i + 1]));
+    }
+}
+
+fn append_geometry_triangles(
+    geom: &Value,
+    vertices: &[Value],
+    scale: &[f64; 3],
+    translate: &[f64; 3],
+    out: &mut Vec<crate::solar::Tri>,
+) {
+    let geom_type = geom.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(boundaries) = geom.get("boundaries").and_then(|v| v.as_array()) else {
+        return;
+    };
+    match geom_type {
+        "Solid" => {
+            for shell in boundaries {
+                let Some(faces) = shell.as_array() else {
+                    continue;
+                };
+                for face in faces {
+                    push_face_triangles(face, vertices, scale, translate, out);
+                }
+            }
+        }
+        "MultiSurface" | "CompositeSurface" => {
+            for face in boundaries {
+                push_face_triangles(face, vertices, scale, translate, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Geometry LoD as f64 (CityJSON 1.0 numbers and 1.1+ strings both accepted).
+fn geom_lod_f64(geom: &Value) -> Option<f64> {
+    match geom.get("lod") {
+        Some(Value::String(s)) => s.parse::<f64>().ok(),
+        Some(v) => v.as_f64(),
+        None => None,
+    }
+}
+
+/// Index of the geometry to compute solar values for: LoD 2.2 when present,
+/// otherwise the highest LoD above 0.
+fn chosen_geometry_index(obj: &Value) -> Option<usize> {
+    let geoms = obj.get("geometry")?.as_array()?;
+    let mut best: Option<(usize, f64)> = None;
+    for (i, geom) in geoms.iter().enumerate() {
+        let Some(lod) = geom_lod_f64(geom) else {
+            continue;
+        };
+        if lod <= 0.0 {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            // Exact 2.2 always wins.
+            Some((_, best_lod)) => {
+                (lod == 2.2 && best_lod != 2.2) || (lod != 2.2 && lod > best_lod && best_lod != 2.2)
+            }
+        };
+        if better {
+            best = Some((i, lod));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// Group a geometry's roof faces by semantic surface index.
+fn roof_groups(
+    geom: &Value,
+    vertices: &[Value],
+    scale: &[f64; 3],
+    translate: &[f64; 3],
+) -> Vec<(usize, Vec<crate::solar::Tri>)> {
+    let geom_type = geom.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(semantics) = geom.get("semantics").and_then(|v| v.as_object()) else {
+        return vec![];
+    };
+    let Some(surfaces) = semantics.get("surfaces").and_then(|v| v.as_array()) else {
+        return vec![];
+    };
+    let Some(values) = semantics.get("values").and_then(|v| v.as_array()) else {
+        return vec![];
+    };
+    let Some(boundaries) = geom.get("boundaries").and_then(|v| v.as_array()) else {
+        return vec![];
+    };
+
+    let roof_indices: Vec<usize> = surfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.get("type").and_then(|t| t.as_str()) == Some("RoofSurface"))
+        .map(|(i, _)| i)
+        .collect();
+    if roof_indices.is_empty() {
+        return vec![];
+    }
+
+    let mut groups: Vec<(usize, Vec<crate::solar::Tri>)> = vec![];
+    let mut push_face = |face: &Value, sem_idx: usize| {
+        if !roof_indices.contains(&sem_idx) {
+            return;
+        }
+        let Some(rings) = face.as_array() else { return };
+        let Some(outer_ring) = rings.first().and_then(|r| r.as_array()) else {
+            return;
+        };
+        let outer: Vec<[f64; 3]> = outer_ring
+            .iter()
+            .filter_map(|i| i.as_u64().map(|n| n as usize))
+            .filter_map(|idx| world_vertex(vertices, idx, scale, translate))
+            .collect();
+        if outer.len() < 3 {
+            return;
+        }
+        let entry = match groups.iter_mut().find(|(idx, _)| *idx == sem_idx) {
+            Some((_, tris)) => tris,
+            None => {
+                groups.push((sem_idx, vec![]));
+                groups.last_mut().unwrap().1.as_mut()
+            }
+        };
+        for i in 1..outer.len() - 1 {
+            entry.push(crate::solar::Tri::new(outer[0], outer[i], outer[i + 1]));
+        }
+    };
+
+    match geom_type {
+        "Solid" => {
+            for (shell_idx, shell) in boundaries.iter().enumerate() {
+                let Some(faces) = shell.as_array() else {
+                    continue;
+                };
+                let shell_values = values.get(shell_idx).and_then(|v| v.as_array());
+                for (face_idx, face) in faces.iter().enumerate() {
+                    let sem_idx = match shell_values.and_then(|sv| sv.get(face_idx)) {
+                        Some(v) => v.as_i64().unwrap_or(-1) as usize,
+                        None => continue,
+                    };
+                    push_face(face, sem_idx);
+                }
+            }
+        }
+        "MultiSurface" | "CompositeSurface" => {
+            for (face_idx, face) in boundaries.iter().enumerate() {
+                let sem_idx = match values.get(face_idx) {
+                    Some(v) => v.as_i64().unwrap_or(-1) as usize,
+                    None => continue,
+                };
+                push_face(face, sem_idx);
+            }
+        }
+        _ => {}
+    }
+    groups
+}
+
+fn round_to(value: f64, decimals: u32) -> f64 {
+    let f = 10f64.powi(decimals as i32);
+    (value * f).round() / f
+}
+
+/// Configuration for one run of the shared roof-solar driver.
+struct SolarOpConfig {
+    /// `(year, month, day, weight_in_days)` per integrated day.
+    days: Vec<(i32, u32, u32, f64)>,
+    timestep_min: u32,
+    compute_irradiance: bool,
+    sun_hours_attr: Option<&'static str>,
+    irradiance_attr: Option<&'static str>,
+    /// Explicit site coordinates, overriding CRS auto-detection.
+    lat_lon: Option<(f64, f64)>,
+    description: String,
+}
+
+/// Shared driver for the two roof-solar operations.
+fn run_roof_solar(doc: &mut CityJsonDocument, cfg: SolarOpConfig) -> OpReport {
+    // CityJSONSeq → CityJSON (same convention as the other operations).
+    if !doc.features.is_empty() {
+        let collapsed = io::collapse(doc);
+        doc.header = collapsed.as_object().cloned().unwrap_or_default();
+        doc.features.clear();
+    }
+
+    let SolarOpConfig {
+        days,
+        timestep_min,
+        compute_irradiance,
+        sun_hours_attr,
+        irradiance_attr,
+        lat_lon,
+        description,
+    } = cfg;
+
+    // Site position: explicit override, else auto-detect from the CRS.
+    let (lat, lon) = match lat_lon {
+        Some((lat, lon)) => {
+            if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                return OpReport {
+                    summary: format!("Invalid lat/lon: ({}, {})", lat, lon),
+                    affected: 0,
+                    is_error: true,
+                };
+            }
+            (lat, lon)
+        }
+        None => match resolve_lat_lon(doc) {
+            Ok(v) => v,
+            Err(e) => {
+                return OpReport {
+                    summary: e,
+                    affected: 0,
+                    is_error: true,
+                }
+            }
+        },
+    };
+
+    let (scale, translate) = doc_transform(doc);
+    let vertices: Vec<Value> = doc
+        .header
+        .get("vertices")
+        .and_then(|v| v.as_array())
+        .map(|a| a.clone())
+        .unwrap_or_default();
+    let Some(city_objects) = doc.header.get("CityObjects").and_then(|v| v.as_object()) else {
+        return OpReport {
+            summary: "No CityObjects in file".to_string(),
+            affected: 0,
+            is_error: true,
+        };
+    };
+
+    // Occluder scene: every triangle of every object (all LoDs).
+    let mut tris = Vec::new();
+    for obj in city_objects.values() {
+        if let Some(geoms) = obj.get("geometry").and_then(|v| v.as_array()) {
+            for geom in geoms {
+                append_geometry_triangles(geom, &vertices, &scale, &translate, &mut tris);
+            }
+        }
+    }
+    let scene = crate::solar::Scene::new(tris);
+
+    // Site altitude: mean vertex height (affects the air mass slightly).
+    let altitude = geometry_center_world(doc)
+        .map(|c| c[2])
+        .unwrap_or(0.0)
+        .max(0.0);
+
+    // Sun positions per day. Days without a sunrise (polar) are skipped.
+    let mut day_steps: Vec<(f64, crate::solar::DaySteps)> = Vec::new();
+    let mut skipped_days = 0usize;
+    for (year, month, day, weight) in &days {
+        match crate::solar::day_steps(*year, *month, *day, lat, lon, altitude, timestep_min) {
+            Ok(Some(steps)) => day_steps.push((*weight, steps)),
+            Ok(None) => skipped_days += 1,
+            Err(e) => {
+                return OpReport {
+                    summary: e,
+                    affected: 0,
+                    is_error: true,
+                }
+            }
+        }
+    }
+    if day_steps.is_empty() {
+        return OpReport {
+            summary: "The sun does not rise on the requested date at this location".to_string(),
+            affected: 0,
+            is_error: true,
+        };
+    }
+    let day_refs: Vec<(f64, &crate::solar::DaySteps)> =
+        day_steps.iter().map(|(w, d)| (*w, d)).collect();
+
+    // Compute + write per-surface attributes.
+    let mut surface_count = 0usize;
+    let mut object_count = 0usize;
+    let mut min_metric = f64::INFINITY;
+    let mut max_metric = f64::NEG_INFINITY;
+    let mut sum_metric = 0.0;
+
+    if let Some(objects) = doc
+        .header
+        .get_mut("CityObjects")
+        .and_then(|v| v.as_object_mut())
+    {
+        for (_id, obj) in objects.iter_mut() {
+            let Some(gi) = chosen_geometry_index(obj) else {
+                continue;
+            };
+            let Some(geoms) = obj.get_mut("geometry").and_then(|v| v.as_array_mut()) else {
+                continue;
+            };
+            let geom = &mut geoms[gi];
+
+            // Borrow immutably to extract the roof groups (owned triangles),
+            // then mutate to write attributes.
+            let groups = roof_groups(geom, &vertices, &scale, &translate);
+            if groups.is_empty() {
+                continue;
+            }
+
+            let mut results: Vec<(usize, crate::solar::SurfaceResult)> = Vec::new();
+            for (sem_idx, tri_group) in &groups {
+                let samples = crate::solar::sample_surface(tri_group);
+                if samples.is_empty() {
+                    continue;
+                }
+                let res =
+                    crate::solar::evaluate_surface(&scene, &samples, &day_refs, compute_irradiance);
+                results.push((*sem_idx, res));
+            }
+            if results.is_empty() {
+                continue;
+            }
+
+            let Some(surfaces) = geom
+                .get_mut("semantics")
+                .and_then(|s| s.get_mut("surfaces"))
+                .and_then(|v| v.as_array_mut())
+            else {
+                continue;
+            };
+
+            for (sem_idx, res) in &results {
+                let Some(surface) = surfaces.get_mut(*sem_idx) else {
+                    continue;
+                };
+                let Some(surface_obj) = surface.as_object_mut() else {
+                    continue;
+                };
+                if let Some(attr) = sun_hours_attr {
+                    surface_obj.insert(
+                        attr.to_string(),
+                        serde_json::json!(round_to(res.sun_hours, 2)),
+                    );
+                }
+                if let Some(attr) = irradiance_attr {
+                    surface_obj.insert(
+                        attr.to_string(),
+                        serde_json::json!(round_to(res.direct_wh / 1000.0, 1)),
+                    );
+                }
+                // Summary statistics track the primary metric.
+                let metric = if compute_irradiance {
+                    res.direct_wh / 1000.0
+                } else {
+                    res.sun_hours
+                };
+                min_metric = min_metric.min(metric);
+                max_metric = max_metric.max(metric);
+                sum_metric += metric;
+                surface_count += 1;
+            }
+            object_count += 1;
+        }
+    }
+
+    if surface_count == 0 {
+        return OpReport {
+            summary: format!(
+                "No roof surfaces found to compute {} for (need LoD ≥ 1 geometry with RoofSurface semantics)",
+                description
+            ),
+            affected: 0,
+            is_error: true,
+        };
+    }
+
+    let unit = if compute_irradiance { "kWh/m²" } else { "h" };
+    let mut summary = format!(
+        "Added attribute(s) to {} roof surface(s) across {} object(s) [{}]: min {:.1}, mean {:.1}, max {:.1} {} at ({:.4}, {:.4})",
+        surface_count,
+        object_count,
+        description,
+        min_metric,
+        sum_metric / surface_count as f64,
+        max_metric,
+        unit,
+        lat,
+        lon
+    );
+    if skipped_days > 0 {
+        summary.push_str(&format!(
+            "\n{} day(s) skipped: the sun does not rise",
+            skipped_days
+        ));
+    }
+
+    OpReport {
+        summary,
+        affected: surface_count,
+        is_error: false,
+    }
+}
+
+/// Add `roof-sun-hours` to every `RoofSurface` semantic surface: the hours of
+/// direct sun on the given date (default 21 March), clear-sky, at 20-minute
+/// resolution. `lat_lon` overrides the CRS-based auto-detection.
+pub fn add_roof_sun_hours(
+    doc: &mut CityJsonDocument,
+    date: &str,
+    lat_lon: Option<(f64, f64)>,
+) -> OpReport {
+    let (year, month, day) = match parse_solar_date(date) {
+        Ok(v) => v,
+        Err(e) => {
+            return OpReport {
+                summary: e,
+                affected: 0,
+                is_error: true,
+            }
+        }
+    };
+    run_roof_solar(
+        doc,
+        SolarOpConfig {
+            days: vec![(year, month, day, 1.0)],
+            timestep_min: crate::solar::SUN_HOURS_TIMESTEP_MIN,
+            compute_irradiance: false,
+            sun_hours_attr: Some("roof-sun-hours"),
+            irradiance_attr: None,
+            lat_lon,
+            description: format!("sun hours {:02}-{:02}-{}", day, month, year),
+        },
+    )
+}
+
+/// Add `roof-irradiance` (kWh/m²/year, clear-sky direct beam) and the free
+/// by-product `roof-sun-hours-year` to every `RoofSurface` semantic surface.
+/// Integrates 12 representative days (one per month, weighted by month length)
+/// at hourly resolution, or every day of the year with `mode = "daily"`.
+pub fn add_roof_irradiance(
+    doc: &mut CityJsonDocument,
+    mode: &str,
+    lat_lon: Option<(f64, f64)>,
+) -> OpReport {
+    let daily = match mode.trim().to_lowercase().as_str() {
+        "" | "monthly" => false,
+        "daily" => true,
+        other => {
+            return OpReport {
+                summary: format!("Invalid mode '{}': use 'monthly' or 'daily'", other),
+                affected: 0,
+                is_error: true,
+            }
+        }
+    };
+    let year = 2025;
+    let days: Vec<(i32, u32, u32, f64)> = if daily {
+        (1..=12)
+            .flat_map(|m| {
+                (1..=crate::solar::days_in_month(year, m)).map(move |d| (year, m, d, 1.0))
+            })
+            .collect()
+    } else {
+        crate::solar::REPRESENTATIVE_DAYS
+            .iter()
+            .map(|(m, d)| (year, *m, *d, crate::solar::days_in_month(year, *m) as f64))
+            .collect()
+    };
+    let description = if daily {
+        "annual irradiance (365 days)".to_string()
+    } else {
+        "annual irradiance (12 representative days)".to_string()
+    };
+    run_roof_solar(
+        doc,
+        SolarOpConfig {
+            days,
+            timestep_min: crate::solar::IRRADIANCE_TIMESTEP_MIN,
+            compute_irradiance: true,
+            sun_hours_attr: Some("roof-sun-hours-year"),
+            irradiance_attr: Some("roof-irradiance"),
+            lat_lon,
+            description,
+        },
+    )
 }
 
 pub fn validate_schema(doc: &CityJsonDocument) -> OpReport {

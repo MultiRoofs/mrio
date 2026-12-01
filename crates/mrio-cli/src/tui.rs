@@ -22,6 +22,8 @@ const OPERATION_NAMES: &[&str] = &[
     "Delete attribute",
     "Add roof area",
     "Add volume",
+    "Add roof sun hours",
+    "Add roof irradiance",
     "Save",
 ];
 
@@ -63,6 +65,14 @@ enum Dialog {
         format: OutputFormat,
     },
     EpsgInput {
+        input: String,
+        cursor: usize,
+    },
+    SunHoursInput {
+        input: String,
+        cursor: usize,
+    },
+    IrradianceInput {
         input: String,
         cursor: usize,
     },
@@ -565,6 +575,78 @@ fn render_dialog(frame: &mut Frame, area: Rect, dialog: &Dialog, _app: &App) {
                 dialog_area.y + 1,
             ));
         }
+        Dialog::SunHoursInput { input, cursor } => {
+            let block = Block::default()
+                .title(" Add Roof Sun Hours ")
+                .borders(Borders::ALL)
+                .border_type(BorderType::Double)
+                .style(Style::default().fg(Color::Yellow));
+            let display = if input.is_empty() {
+                " (date as DD-MM, e.g. 21-03)".to_string()
+            } else {
+                input.clone()
+            };
+            let text = Text::from(vec![
+                Line::from(format!("> {}", display)),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Adds roof-sun-hours to each RoofSurface (clear-sky).",
+                    Style::default().fg(Color::Gray),
+                )),
+                Line::from(Span::styled(
+                    "Optional coords: 21-03,52.01,4.37 — otherwise the CRS",
+                    Style::default().fg(Color::Gray),
+                )),
+                Line::from(Span::styled(
+                    "in the file's metadata is used.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ]);
+            let paragraph = Paragraph::new(text).block(block);
+            frame.render_widget(paragraph, dialog_area);
+            frame.set_cursor_position((
+                dialog_area.x + 3 + (*cursor as u16).min(input.len() as u16),
+                dialog_area.y + 1,
+            ));
+        }
+        Dialog::IrradianceInput { input, cursor } => {
+            let block = Block::default()
+                .title(" Add Roof Irradiance ")
+                .borders(Borders::ALL)
+                .border_type(BorderType::Double)
+                .style(Style::default().fg(Color::Yellow));
+            let display = if input.is_empty() {
+                " (monthly or daily)".to_string()
+            } else {
+                input.clone()
+            };
+            let text = Text::from(vec![
+                Line::from(format!("> {}", display)),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Adds roof-irradiance (kWh/m²/year) and roof-sun-hours-",
+                    Style::default().fg(Color::Gray),
+                )),
+                Line::from(Span::styled(
+                    "year to each RoofSurface. 'monthly' = 12 representative",
+                    Style::default().fg(Color::Gray),
+                )),
+                Line::from(Span::styled(
+                    "days; 'daily' = all 365 days (slower). Optional coords:",
+                    Style::default().fg(Color::Gray),
+                )),
+                Line::from(Span::styled(
+                    "monthly,52.01,4.37 — otherwise the CRS is used.",
+                    Style::default().fg(Color::Gray),
+                )),
+            ]);
+            let paragraph = Paragraph::new(text).block(block);
+            frame.render_widget(paragraph, dialog_area);
+            frame.set_cursor_position((
+                dialog_area.x + 3 + (*cursor as u16).min(input.len() as u16),
+                dialog_area.y + 1,
+            ));
+        }
         Dialog::ConfirmQuit => {
             let block = Block::default()
                 .title(" Quit? ")
@@ -755,6 +837,16 @@ fn handle_events(app: &mut App) -> Result<(), String> {
                     });
                 }
                 8 => {
+                    let input = "21-03".to_string();
+                    let cursor = input.len();
+                    app.dialog = Some(Dialog::SunHoursInput { input, cursor });
+                }
+                9 => {
+                    let input = "monthly".to_string();
+                    let cursor = input.len();
+                    app.dialog = Some(Dialog::IrradianceInput { input, cursor });
+                }
+                10 => {
                     let default = app.default_output_path();
                     app.dialog = Some(Dialog::Save {
                         input: default,
@@ -1219,6 +1311,74 @@ fn handle_dialog_key(app: &mut App, dialog: Dialog, key: event::KeyEvent) -> Res
             app.dialog = None;
         }
 
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Char(c)) => {
+            if c == '\t' {
+                return Ok(());
+            }
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | ',' | '.') {
+                if let Some((input, cursor)) = solar_dialog_input_mut(app) {
+                    input.insert(*cursor, c);
+                    *cursor += 1;
+                }
+            }
+        }
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Backspace) => {
+            if let Some((input, cursor)) = solar_dialog_input_mut(app) {
+                if *cursor > 0 {
+                    *cursor -= 1;
+                    input.remove(*cursor);
+                }
+            }
+        }
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Delete) => {
+            if let Some((input, cursor)) = solar_dialog_input_mut(app) {
+                if *cursor < input.len() {
+                    input.remove(*cursor);
+                }
+            }
+        }
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Left) => {
+            if let Some((_, cursor)) = solar_dialog_input_mut(app) {
+                *cursor = cursor.saturating_sub(1);
+            }
+        }
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Right) => {
+            if let Some((input, cursor)) = solar_dialog_input_mut(app) {
+                *cursor = (*cursor + 1).min(input.len());
+            }
+        }
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Enter) => {
+            let is_sun_hours = matches!(app.dialog, Some(Dialog::SunHoursInput { .. }));
+            let input = match &app.dialog {
+                Some(Dialog::SunHoursInput { input, .. }) => input.clone(),
+                Some(Dialog::IrradianceInput { input, .. }) => input.clone(),
+                _ => return Ok(()),
+            };
+            let report = match parse_solar_dialog_input(&input) {
+                Err(e) => mrio_core::ops::OpReport {
+                    summary: e,
+                    affected: 0,
+                    is_error: true,
+                },
+                Ok((value, latlon)) => {
+                    if is_sun_hours {
+                        ops::add_roof_sun_hours(&mut app.doc, &value, latlon)
+                    } else {
+                        ops::add_roof_irradiance(&mut app.doc, &value, latlon)
+                    }
+                }
+            };
+            app.modified = true;
+            app.refresh_stats();
+            app.dialog = Some(Dialog::Message {
+                text: report.summary,
+                is_error: report.is_error,
+            });
+        }
+        (Dialog::SunHoursInput { .. } | Dialog::IrradianceInput { .. }, KeyCode::Esc) => {
+            app.dialog = None;
+        }
+
         (Dialog::ConfirmOverwrite { ref path, format }, KeyCode::Enter) => {
             match io::write_file(path, &app.doc, format) {
                 Ok(()) => {
@@ -1270,4 +1430,33 @@ fn collect_attribute_names(app: &App) -> Vec<String> {
         }
     }
     names.into_iter().collect()
+}
+
+/// Mutable access to the input/cursor of the two solar operation dialogs.
+fn solar_dialog_input_mut(app: &mut App) -> Option<(&mut String, &mut usize)> {
+    match &mut app.dialog {
+        Some(Dialog::SunHoursInput { input, cursor }) => Some((input, cursor)),
+        Some(Dialog::IrradianceInput { input, cursor }) => Some((input, cursor)),
+        _ => None,
+    }
+}
+
+/// Solar dialog input: "value" or "value,lat,lon" (site coordinates override).
+fn parse_solar_dialog_input(s: &str) -> Result<(String, Option<(f64, f64)>), String> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    let value = parts.first().copied().unwrap_or("").to_string();
+    let latlon = match parts.len() {
+        1 => None,
+        3 => {
+            let lat = parts[1]
+                .parse::<f64>()
+                .map_err(|_| format!("Invalid latitude '{}'", parts[1]))?;
+            let lon = parts[2]
+                .parse::<f64>()
+                .map_err(|_| format!("Invalid longitude '{}'", parts[2]))?;
+            Some((lat, lon))
+        }
+        _ => return Err("Optional coordinates format: value,lat,lon".to_string()),
+    };
+    Ok((value, latlon))
 }

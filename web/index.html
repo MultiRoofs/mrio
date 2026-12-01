@@ -132,6 +132,25 @@
           <li class="op-separator" role="separator" aria-hidden="true"></li>
           <li>
             <button
+              data-op="roof_sun_hours"
+              data-dialog="roof-sun-hours-dialog"
+              title="Hours of direct sun per RoofSurface for one date (clear-sky)"
+            >
+              Add roof sun hours
+            </button>
+          </li>
+          <li>
+            <button
+              data-op="roof_irradiance"
+              data-dialog="roof-irradiance-dialog"
+              title="Clear-sky direct irradiance (kWh/m²/year) per RoofSurface"
+            >
+              Add roof irradiance
+            </button>
+          </li>
+          <li class="op-separator" role="separator" aria-hidden="true"></li>
+          <li>
+            <button
               data-op="download"
               data-dialog="download-dialog"
               data-variant="secondary"
@@ -305,6 +324,129 @@
             Cancel
           </button>
           <button value="confirm">Set CRS</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="roof-sun-hours-dialog" closedby="none">
+      <form method="dialog">
+        <header>
+          <h3>Add Roof Sun Hours</h3>
+          <p>
+            Adds <code>roof-sun-hours</code> (hours of direct sun) to each
+            RoofSurface for one date, at 20-minute resolution (clear-sky).
+          </p>
+        </header>
+        <div class="vstack">
+          <label data-field>
+            Date (DD-MM)
+            <input
+              type="text"
+              id="sun-hours-date"
+              value="21-03"
+              placeholder="21-03"
+              pattern="\d{1,2}-\d{1,2}|\d{4}-\d{1,2}-\d{1,2}"
+              title="DD-MM (e.g. 21-03) or YYYY-MM-DD"
+              required
+            />
+          </label>
+          <p id="sun-hours-hint" class="validation-help">
+            Site coordinates are detected from the file's CRS when possible.
+          </p>
+          <label data-field>
+            Latitude (optional, WGS84)
+            <input
+              type="number"
+              step="any"
+              id="sun-hours-lat"
+              placeholder="auto-detected"
+            />
+          </label>
+          <label data-field>
+            Longitude (optional, WGS84)
+            <input
+              type="number"
+              step="any"
+              id="sun-hours-lon"
+              placeholder="auto-detected"
+            />
+          </label>
+        </div>
+        <footer>
+          <button
+            type="button"
+            commandfor="roof-sun-hours-dialog"
+            command="close"
+            class="outline"
+          >
+            Cancel
+          </button>
+          <button value="confirm">Compute</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="roof-irradiance-dialog" closedby="none">
+      <form method="dialog">
+        <header>
+          <h3>Add Roof Irradiance</h3>
+          <p>
+            Adds <code>roof-irradiance</code> (kWh/m²/year, clear-sky direct
+            beam) and <code>roof-sun-hours-year</code> to each RoofSurface.
+          </p>
+        </header>
+        <div class="vstack">
+          <div data-field>
+            <label>Mode</label>
+            <fieldset class="hstack">
+              <legend></legend>
+              <label
+                ><input
+                  type="radio"
+                  name="irr-mode"
+                  value="monthly"
+                  checked
+                />
+                12 representative days (fast)</label
+              >
+              <label
+                ><input type="radio" name="irr-mode" value="daily" />
+                All 365 days (slower)</label
+              >
+            </fieldset>
+          </div>
+          <p id="irr-hint" class="validation-help">
+            Site coordinates are detected from the file's CRS when possible.
+          </p>
+          <label data-field>
+            Latitude (optional, WGS84)
+            <input
+              type="number"
+              step="any"
+              id="irr-lat"
+              placeholder="auto-detected"
+            />
+          </label>
+          <label data-field>
+            Longitude (optional, WGS84)
+            <input
+              type="number"
+              step="any"
+              id="irr-lon"
+              placeholder="auto-detected"
+            />
+          </label>
+        </div>
+        <footer>
+          <button
+            type="button"
+            commandfor="roof-irradiance-dialog"
+            command="close"
+            class="outline"
+          >
+            Cancel
+          </button>
+          <button value="confirm">Compute</button>
         </footer>
       </form>
     </dialog>

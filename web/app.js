@@ -180,6 +180,12 @@ document.querySelectorAll('[data-op]').forEach(btn => {
           ? `Current CRS: EPSG:${code}. Enter a new EPSG code to replace it.`
           : 'Enter the EPSG code for the coordinate reference system.';
       }
+      if (op === 'roof_sun_hours') {
+        fillSolarLatLon('sun-hours-hint', 'sun-hours-lat', 'sun-hours-lon');
+      }
+      if (op === 'roof_irradiance') {
+        fillSolarLatLon('irr-hint', 'irr-lat', 'irr-lon');
+      }
       // Reset any leftover value from a previous open so closing via Cancel/Esc
       // is not mistaken for a confirm (e.g. re-applying an old EPSG code).
       dialog.returnValue = '';
@@ -397,6 +403,53 @@ document.getElementById('epsg-dialog').addEventListener('close', async function(
     } else {
       ot.toast('Please enter an EPSG code', 'Invalid input', { variant: 'warning' });
     }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Roof solar operations (roof-sun-hours, roof-irradiance)
+// ---------------------------------------------------------------------------
+
+// Site lat/lon comes from the WASM side, which converts the file's CRS with
+// its built-in converters (see crates/mrio-core/src/crs.rs). When it cannot
+// (missing/unsupported CRS), the coordinate fields stay empty for manual entry.
+function fillSolarLatLon(hintId, latId, lonId) {
+  const latInput = document.getElementById(latId);
+  const lonInput = document.getElementById(lonId);
+  const hint = document.getElementById(hintId);
+  latInput.value = '';
+  lonInput.value = '';
+  if (hint) hint.textContent = "Detecting site coordinates from the file's CRS…";
+  let ll = null;
+  try {
+    ll = wasmDoc.get_lat_lon();
+  } catch (err) {
+    console.warn('CRS detection failed:', err);
+  }
+  if (ll) {
+    latInput.value = ll.lat.toFixed(5);
+    lonInput.value = ll.lon.toFixed(5);
+    if (hint) hint.textContent = "Site coordinates detected from the file's CRS — edit or clear them to override.";
+  } else if (hint) {
+    hint.textContent = 'Could not detect coordinates from the CRS — enter the site latitude/longitude (WGS84).';
+  }
+}
+
+document.getElementById('roof-sun-hours-dialog').addEventListener('close', async function (e) {
+  if (this.returnValue === 'confirm') {
+    const date = document.getElementById('sun-hours-date').value.trim() || '21-03';
+    const lat = document.getElementById('sun-hours-lat').value.trim();
+    const lon = document.getElementById('sun-hours-lon').value.trim();
+    await runOperation('roof_sun_hours', `${date}|${lat}|${lon}`);
+  }
+});
+
+document.getElementById('roof-irradiance-dialog').addEventListener('close', async function (e) {
+  if (this.returnValue === 'confirm') {
+    const mode = document.querySelector('input[name="irr-mode"]:checked').value;
+    const lat = document.getElementById('irr-lat').value.trim();
+    const lon = document.getElementById('irr-lon').value.trim();
+    await runOperation('roof_irradiance', `${mode}|${lat}|${lon}`);
   }
 });
 

@@ -10,6 +10,23 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Parse the "lat|lon" part of a solar-operation parameter. Both parts empty
+/// (or absent) → `None` (the operation will try CRS auto-detection).
+fn parse_latlon_parts(parts: &[&str]) -> Result<Option<(f64, f64)>, String> {
+    let lat_s = parts.first().copied().unwrap_or("").trim();
+    let lon_s = parts.get(1).copied().unwrap_or("").trim();
+    if lat_s.is_empty() && lon_s.is_empty() {
+        return Ok(None);
+    }
+    let lat = lat_s
+        .parse::<f64>()
+        .map_err(|_| format!("Invalid latitude '{}'", lat_s))?;
+    let lon = lon_s
+        .parse::<f64>()
+        .map_err(|_| format!("Invalid longitude '{}'", lon_s))?;
+    Ok(Some((lat, lon)))
+}
+
 #[wasm_bindgen]
 pub struct WasmDocument {
     doc: CityJsonDocument,
@@ -94,6 +111,20 @@ impl WasmDocument {
             "set_epsg" => ops::set_crs(&mut self.doc, param),
             "roofer2multiroofs" => ops::roofer2multiroofs(&mut self.doc),
             "validate_schema" => ops::validate_schema(&self.doc),
+            "roof_sun_hours" => {
+                let parts: Vec<&str> = param.splitn(3, '|').collect();
+                let date = parts.first().copied().unwrap_or("").trim();
+                let rest: &[&str] = if parts.len() > 1 { &parts[1..] } else { &[] };
+                let latlon = parse_latlon_parts(rest)?;
+                ops::add_roof_sun_hours(&mut self.doc, date, latlon)
+            }
+            "roof_irradiance" => {
+                let parts: Vec<&str> = param.splitn(3, '|').collect();
+                let mode = parts.first().copied().unwrap_or("").trim();
+                let rest: &[&str] = if parts.len() > 1 { &parts[1..] } else { &[] };
+                let latlon = parse_latlon_parts(rest)?;
+                ops::add_roof_irradiance(&mut self.doc, mode, latlon)
+            }
             _ => return Err(JsValue::from_str(&format!("Unknown operation: {}", op))),
         };
 
@@ -116,6 +147,31 @@ impl WasmDocument {
 
     pub fn get_filename(&self) -> String {
         self.filename.clone()
+    }
+
+    /// Mean vertex position in world coordinates (transform applied), for the
+    /// JavaScript side to convert to lat/lon with proj4.
+    pub fn get_geometry_center(&self) -> JsValue {
+        match ops::geometry_center_world(&self.doc) {
+            Some([x, y, z]) => {
+                let center = serde_json::json!({ "x": x, "y": y, "z": z });
+                serde_wasm_bindgen::to_value(&center).unwrap_or(JsValue::NULL)
+            }
+            None => JsValue::NULL,
+        }
+    }
+
+    /// Site latitude/longitude resolved from the file's CRS (built-in
+    /// conversion for the supported European EPSG codes), or NULL when the CRS
+    /// is missing/unsupported — the UI then asks for manual coordinates.
+    pub fn get_lat_lon(&self) -> JsValue {
+        match ops::resolve_lat_lon(&self.doc) {
+            Ok((lat, lon)) => {
+                let v = serde_json::json!({ "lat": lat, "lon": lon });
+                serde_wasm_bindgen::to_value(&v).unwrap_or(JsValue::NULL)
+            }
+            Err(_) => JsValue::NULL,
+        }
     }
 
     pub fn get_output_format(&self) -> String {
